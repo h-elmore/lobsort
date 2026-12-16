@@ -12,6 +12,7 @@ import io
 import contextlib
 import os
 import time
+from .training_clips import clip_validation_groups
 from .timing import same_label_neighbors, reference_fingerprint, unit_context_features
 import numpy as np
 import pandas as pd

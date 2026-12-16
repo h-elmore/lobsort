@@ -24,6 +24,8 @@ from .curation import Review
 from .timing import reference_snapshot, EXCLUDED
 from .viewer import ReviewWidget, spin
 from .preprocessing_view import PreprocessingWidget
+from .clip_labeler import ClipLabeler
+from .experimental_timeline import TimelineDialog
 from .recording_metadata import validate_channel_names, file_stem
 
 STYLE = """
@@ -434,9 +436,12 @@ class MainWindow(W.QMainWindow):
         f = W.QFormLayout(training)
         layout.addWidget(training)
         row = W.QHBoxLayout()
-        self.labels_button = W.QPushButton("2. Label training examples")
+        self.labels_button = W.QPushButton("2. Label training clips")
         self.labels_button.clicked.connect(self.open_labeler)
         row.addWidget(self.labels_button)
+        self.timeline_button = W.QPushButton("Experimental timeline…")
+        self.timeline_button.clicked.connect(self.edit_timeline)
+        row.addWidget(self.timeline_button)
         self.kind = W.QComboBox()
         self.kind.addItems(
             [
@@ -970,6 +975,7 @@ class MainWindow(W.QMainWindow):
         self.preview_button.setEnabled(bool(self.channels) and not busy)
         self.name_channels.setEnabled(bool(self.channels or self.review) and not busy)
         self.prepare_button.setEnabled(bool(self.channels) and not busy)
+        self.timeline_button.setEnabled(bool(self.channels and self.review) and not busy)
         ready = self.session is not None and not busy
         selected_count = len(self.selected_training_labels())
         self.training_labels_group.setEnabled(not busy and not detection_only)
@@ -1219,13 +1225,33 @@ class MainWindow(W.QMainWindow):
         )
         self.update_buttons()
 
+    def edit_timeline(self):
+        if not self.review or not self.channels:
+            return
+        times = [channel["time"] for channel in self.channels if len(channel["time"]) > 1]
+        if not times:
+            W.QMessageBox.information(self, "Experimental timeline", "The recording has no usable time range.")
+            return
+        start = min(float(time[0]) for time in times)
+        stop = max(float(time[-1] + (time[1] - time[0])) for time in times)
+        dialog = TimelineDialog(
+            self.review.metadata.get("experimental_phases", []),
+            self.markers, self.recording_segment, start, stop, self,
+        )
+        if dialog.exec():
+            self.review.metadata["experimental_phases"] = dialog.phases
+            self.changed()
+
     def open_labeler(self):
         if not self.session:
             return
         try:
             self.close_labeler()
             self.sync_session_options()
-            self.label_window = self.session.labeler()
+            self.label_window = ClipLabeler(
+                self.session, self.review.metadata.get("experimental_phases", []), self
+            )
+            self.label_window.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
             self.label_window.show()
         except Exception:
             self.failed(traceback.format_exc())
