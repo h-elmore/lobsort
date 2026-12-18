@@ -29,11 +29,27 @@ Use **File → Open demo recording** to try the interface with deterministic syn
 2. Enter the **Animal ID** and use **Name channels…** to assign nerve names such as pdn and lvn. Choose the target channel, rhythm reference channel, and project folder. Preview all channels in **Review and refine**.
 3. Open **Adjust pipeline settings**. Set each channel's artifact cutoff in **mV**, bandpass limits, detection threshold, polarity, and shadow period. Set neuron names and desired example counts under **Training**. Defaults are starting points from the notebook, not universal physiological settings.
 4. Click **Filter and detect candidates**. Filtering runs for the target and reference channels. Masked artifacts appear as gaps in the filtered trace.
-5. Click **Label training examples**. The original time/amplitude-stratified labeling window presents candidates alongside the reference trace. Use the labeled buttons or number keys, **S** to skip, and **U** to undo. Labels save immediately. You can import a compatible training-label CSV instead.
+5. Open **Experimental timeline…** to enter phase onsets or select recording markers, then click **Label training clips**. An existing compatible training-label CSV can also be imported.
 6. Choose **Context-aware classifier** or **Waveform classifier**, then **Train and classify**. Validation results appear in the progress panel; logs, models, candidate tables, and diagnostic images are saved in the channel/settings workspace. For later recordings, detect candidates and choose **Reuse a saved classifier** instead.
 7. Review and correct the result, save the review, then export curated spikes. Repeat for other target channels; their tables accumulate in the review.
 
-Label examples across the recording and include noise. At least three examples per class in two classes are needed to start training; the original larger per-class targets are preferable. Validation scores describe held-out manual labels, not guaranteed recording-wide accuracy.
+### Join two-minute ABF files or multiple sweeps
+
+Choose **Join ABFs…** and select one or more files. Check the numeric filename order, drag files to reorder them, click **OK**, then **Load recording**. All sweeps within each file are included in acquisition order. For one specific sweep use **Choose file…** instead.
+
+The joined recording starts at zero and removes gaps. For example, a marker 8 seconds into the second two-minute file appears at 128 seconds. Exported times and sample indices use this same clock. The review and exported settings store the source paths, sweep numbers and offsets in `abf_sources`. The original files stay unchanged. Save a review to keep the combined signals.
+
+Channels must match in name, order, units and sample rate. Filtering restarts at each join and the artifact padding setting masks nearby samples. Clips and context windows can span joins, so combine only consecutive parts of the same experiment. Check the displayed duration, then filter, detect and label clips as usual. Both classifiers pool labels across the joined recording. Use **Add clip at start** to include a file that automatic clip placement skipped.
+
+### Label clips across experimental conditions
+
+In **Experimental timeline…**, enter a name and onset in recording seconds for each condition, such as Baseline, Temperature ramp, RPCH, and Wash. A phase runs to the following onset or the recording end. **Choose recording markers…** lists events Neo read from the current segment of the recording, including Spike2 TextMark labels in supported SMR files. Filter by marker channel, select the experimental events, and edit their names or times in the table. Use one onset for simultaneous changes. Save the review to keep the timeline with the recording.
+
+**Label training clips** starts with eight 15-second clips. Adjust the count or length and click **Update clips**. Each phase gets a clip, so the actual count can be higher, or lower if the recording cannot fit the requested clips. A phase shorter than the requested duration is shown in full. **Add clip at start** lets you inspect a specific time or span a transition. The filtered signal, adaptive threshold and optional synchronized reference trace use the full-recording detection result.
+
+Choose a label and use **Click spike** or **Lasso** to assign it to visible candidate peaks. **Clear label** removes the selected training assignments. Use **Noise** to explicitly mark false detections. **Undo** reverses the last edit, including a batch selection. **Save & next** marks a clip reviewed and advances. Labels autosave by sample index in the channel's training CSV. Clip review progress is saved beside it. Unlabeled candidates are omitted from training.
+
+Both classifiers pool explicit labels across clips. Validation holds out whole clips and groups overlapping clips together. If there is insufficient class coverage, the log reports that clip validation is unavailable. Label units in multiple separated clips even if the minimum of three examples per class in two classes has already been met. Validation measures accuracy on manually labeled candidates, and missed detections require adjustment in the filtering preview.
 
 **Transferred waveform models:** the notebook's transfer consistency rules accept the neuron named **Neuron for burst checks / transferred waveform model**. Set this to the neuron being sorted (default `PY`). Context classifiers can accept multiple neuron labels. Optional within-burst ISI rejection and sequence-supported moderate-confidence acceptance are exposed in settings. Moderate-confidence spikes are excluded from final automatic acceptance by default, matching the notebook's high-confidence export choice; rejected candidates remain available for manual restoration.
 
@@ -157,8 +173,8 @@ Keep all your neuron labels (for example **PD**, **LP**, **PY**, and **Noise**) 
 example counts in **Adjust pipeline settings → Training → Saved labels and
 example counts**. PD is included in the default library. In Setup, use the
 **Training labels for this channel** checkboxes to choose the labels to collect
-for the current channel. Only checked labels appear as buttons and keyboard
-shortcuts in **Label training examples**, and both classifiers train using those
+for the current channel. Only checked labels appear in the label picker
+in **Label training clips**, and both classifiers train using those
 selected classes. Other previously saved examples remain on disk and become
 available again if you re-enable their labels.
 

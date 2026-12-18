@@ -4,7 +4,11 @@ required_label_columns = {"sample_index", "manual_label"}
 missing_columns = required_label_columns - set(manual_labels_df.columns)
 if missing_columns:
     raise KeyError(f"manual_labels_df is missing: {missing_columns}")
-training_labels_df = manual_labels_df[["sample_index", "manual_label"]].copy()
+label_columns = ["sample_index", "manual_label"]
+label_columns += [
+    column for column in ("clip_start", "clip_stop") if column in manual_labels_df
+]
+training_labels_df = manual_labels_df[label_columns].copy()
 training_labels_df["sample_index"] = pd.to_numeric(
     training_labels_df["sample_index"], errors="coerce"
 )
@@ -73,25 +77,33 @@ context_classifier = Pipeline(
 )
 X_labeled = labeled_features_df[waveform_feature_columns + context_feature_columns]
 y_labeled = labeled_features_df["manual_label"].astype(str)
-number_of_groups = min(number_of_validation_time_blocks, len(labeled_features_df))
-if number_of_groups < 2:
-    raise ValueError("Not enough labeled examples for validation.")
-time_group_edges = np.linspace(
-    labeled_features_df["time_seconds"].min(),
-    labeled_features_df["time_seconds"].max(),
-    number_of_groups + 1,
+validation_groups = clip_validation_groups(
+    labeled_features_df, validation_block_seconds
 )
-validation_groups = np.clip(
-    np.digitize(labeled_features_df["time_seconds"], time_group_edges[1:-1]),
-    0,
-    number_of_groups - 1,
-)
-unique_validation_groups = np.unique(validation_groups)
-if len(unique_validation_groups) >= 2:
-    group_cv = GroupKFold(n_splits=len(unique_validation_groups))
-    smallest_training_fold = min(
-        int(np.sum(validation_groups != g)) for g in unique_validation_groups
+using_clips = validation_groups is not None
+if not using_clips:
+    number_of_groups = min(number_of_validation_time_blocks, len(labeled_features_df))
+    time_group_edges = np.linspace(
+        labeled_features_df["time_seconds"].min(),
+        labeled_features_df["time_seconds"].max(),
+        number_of_groups + 1,
     )
+    validation_groups = np.digitize(
+        labeled_features_df["time_seconds"], time_group_edges[1:-1]
+    )
+unique_validation_groups = np.unique(validation_groups)
+folds = []
+if len(unique_validation_groups) >= 2:
+    n_splits = min(len(unique_validation_groups), number_of_validation_time_blocks)
+    if n_splits >= 2:
+        splitter = GroupKFold(n_splits=n_splits)
+        folds = list(splitter.split(X_labeled, y_labeled, validation_groups))
+if using_clips and any(
+    y_labeled.iloc[train].nunique() < y_labeled.nunique() for train, _ in folds
+):
+    folds = []
+if folds:
+    smallest_training_fold = min(len(train) for train, _ in folds)
     context_classifier.set_params(
         features__waveform_shape__pca__n_components=min(
             maximum_possible_pcs, max(1, smallest_training_fold)
@@ -101,12 +113,15 @@ if len(unique_validation_groups) >= 2:
         context_classifier,
         X_labeled,
         y_labeled,
-        groups=validation_groups,
-        cv=group_cv,
+        cv=folds,
         method="predict",
         n_jobs=1,
     )
-    print("\nTime-blocked validation results:\n")
+    print(
+        "\nWhole-clip validation results:\n"
+        if using_clips
+        else "\nTime-blocked validation results:\n"
+    )
     print(
         classification_report(y_labeled, cross_validated_predictions, zero_division=0)
     )
@@ -122,7 +137,9 @@ if len(unique_validation_groups) >= 2:
     plt.show()
 else:
     print(
-        "Could not perform time-blocked validation. The labeled examples occupy only one time block."
+        "Whole-clip validation unavailable. Label every class in multiple separated clips."
+        if using_clips
+        else "Time-blocked validation unavailable. Label examples in more time blocks."
     )
 context_classifier.fit(X_labeled, y_labeled)
 print(

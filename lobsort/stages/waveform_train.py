@@ -101,8 +101,14 @@ for waveform_column in range(normalized_waveforms.shape[1]):
         :, waveform_column
     ]
 print(f"Created features for {len(feature_df):,} candidates.")
+label_columns = ["sample_index", "manual_label"]
+label_columns += [
+    column for column in ("clip_start", "clip_stop") if column in manual_labels_df
+]
 training_df = feature_df.merge(
-    manual_labels_df[["sample_index", "manual_label"]], on="sample_index", how="inner"
+    manual_labels_df[label_columns].drop_duplicates("sample_index", keep="last"),
+    on="sample_index",
+    how="inner",
 )
 training_df = training_df[training_df["manual_label"].isin(label_targets.keys())].copy()
 print("\nTraining examples:")
@@ -118,48 +124,70 @@ feature_columns = [
 ]
 X = training_df[feature_columns].to_numpy(dtype=float)
 y = training_df["manual_label"].to_numpy()
-feature_medians = np.nanmedian(X, axis=0)
-invalid_rows, invalid_columns = np.where(~np.isfinite(X))
-X[invalid_rows, invalid_columns] = feature_medians[invalid_columns]
-validation_groups = np.floor(
-    (training_df["time_seconds"].to_numpy() - candidate_times.min())
-    / validation_block_seconds
-).astype(int)
+validation_groups = clip_validation_groups(training_df, validation_block_seconds)
+using_clips = validation_groups is not None
+if not using_clips:
+    validation_groups = np.floor(
+        (training_df["time_seconds"].to_numpy() - candidate_times.min())
+        / validation_block_seconds
+    ).astype(int)
 split_found = False
-group_splitter = GroupShuffleSplit(n_splits=30, test_size=0.25, random_state=12345)
-for train_indices, test_indices in group_splitter.split(X, y, groups=validation_groups):
-    if len(np.unique(y[train_indices])) == len(np.unique(y)) and len(
-        np.unique(y[test_indices])
-    ) == len(np.unique(y)):
-        split_found = True
-        break
-if not split_found:
+if len(np.unique(validation_groups)) >= 2:
+    group_splitter = GroupShuffleSplit(n_splits=30, test_size=0.25, random_state=12345)
+    for train_indices, test_indices in group_splitter.split(
+        X, y, groups=validation_groups
+    ):
+        if len(np.unique(y[train_indices])) == len(np.unique(y)) and len(
+            np.unique(y[test_indices])
+        ) == len(np.unique(y)):
+            split_found = True
+            break
+if not split_found and not using_clips:
     print(
         "Could not form a time-blocked split containing all labels. Falling back to a stratified random split."
     )
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.25, stratify=y, random_state=12345
+    train_indices, test_indices = train_test_split(
+        np.arange(len(y)),
+        test_size=max(len(np.unique(y)), int(np.ceil(len(y) * 0.25))),
+        stratify=y,
+        random_state=12345,
     )
+    split_found = True
+
+if split_found:
+    X_train, X_test = X[train_indices].copy(), X[test_indices].copy()
+    y_train, y_test = y[train_indices], y[test_indices]
+    fold_medians = np.nanmedian(X_train, axis=0)
+    fold_medians = np.where(np.isfinite(fold_medians), fold_medians, 0.0)
+    for values in (X_train, X_test):
+        rows, columns = np.where(~np.isfinite(values))
+        values[rows, columns] = fold_medians[columns]
+    validation_model = RandomForestClassifier(
+        n_estimators=500,
+        class_weight="balanced",
+        min_samples_leaf=2,
+        max_features="sqrt",
+        n_jobs=-1,
+        random_state=12345,
+    )
+    validation_model.fit(X_train, y_train)
+    test_predictions = validation_model.predict(X_test)
+    print("\nWhole-clip validation:" if using_clips else "\nHeld-out validation:")
+    print(classification_report(y_test, test_predictions, zero_division=0))
+    ConfusionMatrixDisplay.from_predictions(
+        y_test, test_predictions, cmap="Blues", xticks_rotation=45
+    )
+    plt.title("Held-out candidate classification")
+    plt.show()
 else:
-    X_train = X[train_indices]
-    X_test = X[test_indices]
-    y_train = y[train_indices]
-    y_test = y[test_indices]
-validation_model = RandomForestClassifier(
-    n_estimators=500,
-    class_weight="balanced",
-    min_samples_leaf=2,
-    max_features="sqrt",
-    n_jobs=-1,
-    random_state=12345,
-)
-validation_model.fit(X_train, y_train)
-test_predictions = validation_model.predict(X_test)
-print("\nHeld-out validation:")
-print(classification_report(y_test, test_predictions, zero_division=0))
-ConfusionMatrixDisplay.from_predictions(y_test, test_predictions, cmap="Blues")
-plt.title("Held-out candidate classification")
-plt.show()
+    print(
+        "Whole-clip validation unavailable. Label every class in multiple separated clips."
+    )
+
+feature_medians = np.nanmedian(X, axis=0)
+feature_medians = np.where(np.isfinite(feature_medians), feature_medians, 0.0)
+invalid_rows, invalid_columns = np.where(~np.isfinite(X))
+X[invalid_rows, invalid_columns] = feature_medians[invalid_columns]
 classifier = RandomForestClassifier(
     n_estimators=750,
     class_weight="balanced",

@@ -164,7 +164,7 @@ class ChannelNamingGuiTests(unittest.TestCase):
                 np.testing.assert_array_equal(masks, session.ns["processed_channels"]["Red"]["artifact_mask"])
                 window.open_labeler()
                 self.assertIn("pdn", window.label_window.windowTitle())
-                self.assertIn("lvn", window.label_window.reference_plot.plotItem.titleLabel.text)
+                self.assertIn("lvn", window.label_window.ref_plot.plotItem.titleLabel.text)
                 window.close_labeler()
                 window.kind.setCurrentIndex(2)
                 window.detection_label.setCurrentText("PD")

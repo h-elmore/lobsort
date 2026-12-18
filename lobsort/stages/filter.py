@@ -208,7 +208,14 @@ for item in selected_channels:
         fs=sampling_rate,
         output="sos",
     )
-    filtered_interpolated = sosfiltfilt(sos, interpolation_signal)
+    # Independent filters prevent a baseline step from ringing across a join.
+    edges = [0, *channel.get("joins", []), len(raw_signal)]
+    filtered_interpolated = np.empty_like(interpolation_signal)
+    for left, right in zip(edges, edges[1:]):
+        filtered_interpolated[left:right] = sosfiltfilt(sos, interpolation_signal[left:right])
+    for boundary in edges[1:-1]:
+        pad = mask_result["padding_samples"]
+        artifact_mask[max(0, boundary - pad):boundary + pad] = True
     filtered_masked = filtered_interpolated.copy()
     filtered_masked[artifact_mask] = np.nan
     event_count, event_starts, event_stops = count_masked_events(artifact_mask)
