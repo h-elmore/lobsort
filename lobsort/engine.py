@@ -80,8 +80,12 @@ def load_recording(path, segment_index=0):
         raise ValueError("This recording has no segments.")
     if not 0 <= segment_index < len(block.segments):
         raise ValueError(f"Segment must be between 0 and {len(block.segments)-1}.")
+    return _channels(block.segments[segment_index]), _markers(block), len(block.segments)
+
+
+def _channels(segment):
     channels = []
-    for gi, group in enumerate(block.segments[segment_index].analogsignals):
+    for gi, group in enumerate(segment.analogsignals):
         data = np.asarray(group, dtype=float)
         if data.ndim == 1:
             data = data[:, None]
@@ -101,6 +105,10 @@ def load_recording(path, segment_index=0):
             )
     if not channels:
         raise ValueError("No continuous analog channels found.")
+    return channels
+
+
+def _markers(block):
     markers = []
     for si, segment in enumerate(block.segments):
         for event in segment.events:
@@ -117,7 +125,63 @@ def load_recording(path, segment_index=0):
                         ),
                     )
                 )
-    return channels, markers, len(block.segments)
+    return markers
+
+
+def join_abfs(paths):
+    """Pack sweeps in user order onto a single sample clock, retaining provenance."""
+    from neo.io import AxonIO
+
+    paths = [Path(p).resolve() for p in paths]
+    if not paths or any(p.suffix.lower() != ".abf" for p in paths):
+        raise ValueError("Select only ABF recordings to join.")
+    if len(set(paths)) != len(paths):
+        raise ValueError("The same ABF was selected twice.")
+    sources, markers, pieces = [], [], []
+    offset = 0
+    for path in paths:
+        block = AxonIO(filename=str(path)).read_block(lazy=False)
+        if not block.segments:
+            raise ValueError(f"{path.name} has no sweeps.")
+        events = _markers(block)
+        for i, segment in enumerate(block.segments):
+            channels = _channels(segment)
+            layout = [(c["name"], c["units"]) for c in channels]
+            t = channels[0]["time"]
+            n = len(t)
+            where = f"{path.name}, sweep {i}"
+            if n < 2:
+                raise ValueError(f"{where} has too few samples.")
+            rate = float(segment.analogsignals[0].sampling_rate.rescale("Hz").magnitude)
+            if not sources:
+                expected, fs = layout, rate
+                pieces = [[] for _ in channels]
+            if layout != expected:
+                raise ValueError(f"{where} has different channel names, order or units.")
+            if rate != fs or any(
+                len(c["time"]) != n or not np.allclose(
+                    c["time"], t[0] + np.arange(n) / fs, rtol=0, atol=0.001 / fs
+                ) for c in channels
+            ):
+                raise ValueError(f"{where} has a different sampling rate or misaligned channels.")
+            for part, c in zip(pieces, channels):
+                part.append(c["values"])
+            sources.append(dict(path=str(path), sweep=i, start_sample=offset,
+                                samples=n, start_seconds=offset / fs,
+                                original_start=float(t[0]), sampling_rate=fs))
+            # AxonIO can expose the entire file's tag list on every sweep.
+            for event in events:
+                local = event["time_seconds"] - t[0]
+                if event["segment"] == i and 0 <= local < n / fs:
+                    markers.append(dict(event, segment=0, time_seconds=offset / fs + float(local),
+                                        source_file=str(path), source_sweep=i,
+                                        source_time_seconds=event["time_seconds"]))
+            offset += n
+    clock = np.arange(offset) / fs
+    joins = [s["start_sample"] for s in sources[1:]]
+    joined = [dict(name=name, units=units, time=clock, values=np.concatenate(part),
+                   joins=joins) for (name, units), part in zip(expected, pieces)]
+    return joined, markers, sources
 
 
 class Overrides(ast.NodeTransformer):

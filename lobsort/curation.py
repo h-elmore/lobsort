@@ -288,6 +288,7 @@ class Review:
             if (
                 existing.get("animal_id") != animal
                 or existing.get("recording") != self.metadata.get("recording")
+                or existing.get("abf_sources", []) != self.metadata.get("abf_sources", [])
                 or existing.get("segment") != self.metadata.get("segment")
                 or any(
                     manifest.get(source) != info

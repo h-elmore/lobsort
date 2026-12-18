@@ -3,6 +3,7 @@
 from __future__ import annotations
 import copy
 import hashlib
+import re
 import json
 from pathlib import Path
 import sys
@@ -19,7 +20,7 @@ import numpy as np
 import pandas as pd
 from PyQt6 import QtCore, QtGui, QtWidgets as W
 import pyqtgraph as pg
-from .engine import PipelineSession, default_settings, load_recording
+from .engine import PipelineSession, default_settings, load_recording, join_abfs
 from .curation import Review
 from .timing import reference_snapshot, EXCLUDED
 from .viewer import ReviewWidget, spin
@@ -382,6 +383,12 @@ class MainWindow(W.QMainWindow):
         self.browse.clicked.connect(self.choose_file)
         row.addWidget(self.path, 1)
         row.addWidget(self.browse)
+        self.join_button = W.QPushButton("Join ABFs…")
+        self.join_button.clicked.connect(self.choose_abfs)
+        row.addWidget(self.join_button)
+        self.abf_sources = []
+        self.pending_abfs = []
+        self.path.textEdited.connect(lambda: self.set_abf_selection([]))
         f.addRow("File", row)
         row = W.QHBoxLayout()
         self.segment = W.QSpinBox()
@@ -947,6 +954,7 @@ class MainWindow(W.QMainWindow):
         for w in [
             self.load,
             self.browse,
+            self.join_button,
             self.configure,
             self.target,
             self.reference,
@@ -958,6 +966,7 @@ class MainWindow(W.QMainWindow):
             self.context_speed,
         ]:
             w.setEnabled(not busy)
+        self.segment.setEnabled(not busy and not self.pending_abfs)
         context_mode = self.kind.currentIndex() == 0
         self.timing_group.setEnabled(context_mode and not busy)
         self.context_speed.setEnabled(context_mode and not busy)
@@ -1031,7 +1040,46 @@ class MainWindow(W.QMainWindow):
             self, "Open recording", "", "Recordings (*.smr *.abf)"
         )
         if path:
+            self.set_abf_selection([])
             self.path.setText(path)
+
+    def set_abf_selection(self, paths):
+        self.pending_abfs = paths
+        self.segment.setEnabled(not paths)
+        self.path.setToolTip("\n".join(paths))
+        if paths:
+            self.segment.setValue(0)
+            self.path.setText(f"{len(paths)} ABF file(s) · all sweeps · {Path(paths[0]).name}")
+
+    def choose_abfs(self):
+        paths, _ = W.QFileDialog.getOpenFileNames(
+            self, "Join all sweeps from ABF files", "", "ABF recordings (*.abf *.ABF)"
+        )
+        if not paths:
+            return
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("Join ABF recordings")
+        layout = W.QVBoxLayout(dialog)
+        layout.addWidget(W.QLabel(
+            "Drag files into recording order. All sweeps will play back to back.\n"
+            "Gaps between recordings will be removed."
+        ))
+        files = W.QListWidget()
+        files.setDragDropMode(W.QAbstractItemView.DragDropMode.InternalMove)
+        files.addItems(sorted(paths, key=lambda p: [
+            int(x) if x.isdigit() else x.casefold() for x in re.split(r"(\d+)", p)
+        ]))
+        files.scrollToItem(files.item(0))
+        layout.addWidget(files)
+        buttons = W.QDialogButtonBox(
+            W.QDialogButtonBox.StandardButton.Ok | W.QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(680, 360)
+        if dialog.exec():
+            self.set_abf_selection([files.item(i).text() for i in range(files.count())])
 
     def choose_output(self):
         path = W.QFileDialog.getExistingDirectory(
@@ -1045,6 +1093,13 @@ class MainWindow(W.QMainWindow):
         if not self.can_leave():
             return
         self.close_labeler()
+        if self.pending_abfs:
+            paths = self.pending_abfs.copy()
+            self.run(
+                lambda: join_abfs(paths),
+                lambda result: self.loaded((result[0], result[1], 1), paths[0], 0, result[2]),
+            )
+            return
         path = self.path.text().strip()
         segment = self.segment.value()
         if not Path(path).is_file():
@@ -1057,7 +1112,11 @@ class MainWindow(W.QMainWindow):
             lambda result: self.loaded(result, path, segment),
         )
 
-    def loaded(self, result, path, segment):
+    def loaded(self, result, path, segment, sources=None):
+        self.abf_sources = sources or []
+        self.set_abf_selection(list(dict.fromkeys(s["path"] for s in self.abf_sources)))
+        if not sources:
+            self.path.setText(str(path))
         self.channels, self.markers, nsegments = result
         try:
             validate_channel_names(
@@ -1086,6 +1145,12 @@ class MainWindow(W.QMainWindow):
         self.record_info.setText(
             f"{Path(path).name} · {len(self.channels)} channels · {nsegments} segments · {len(self.markers)} event markers"
         )
+        if sources:
+            duration = sum(s["samples"] for s in sources) / sources[0]["sampling_rate"]
+            self.record_info.setText(
+                f"{len(self.pending_abfs)} ABF files · {len(sources)} sweeps · "
+                f"{duration:.2f} s · {len(self.channels)} channels · {len(self.markers)} markers"
+            )
         processed = {
             c["name"]: dict(
                 time=c["time"],
@@ -1099,6 +1164,7 @@ class MainWindow(W.QMainWindow):
             processed,
             metadata=dict(
                 recording=self.recording_path,
+                abf_sources=self.abf_sources,
                 segment=segment,
                 markers=self.markers,
                 settings=copy.deepcopy(self.settings),
@@ -1152,7 +1218,7 @@ class MainWindow(W.QMainWindow):
         target = settings["channel_name"]
         identity = json.dumps(
             dict(
-                path=self.recording_path,
+                path=self.abf_sources or self.recording_path,
                 segment=self.recording_segment,
                 settings={
                     k: v
@@ -1208,6 +1274,7 @@ class MainWindow(W.QMainWindow):
         self.review.metadata.update(
             settings=session.serializable_settings(),
             recording=self.recording_path,
+            abf_sources=self.abf_sources,
             segment=self.recording_segment,
             markers=self.markers,
             animal_id=self.animal_id.text().strip(),
@@ -1508,9 +1575,12 @@ class MainWindow(W.QMainWindow):
             self.session = None
             # Resume sorting from self-contained signals without reloading (and
             # discarding) the accepted reference tables in an unfinished review.
+            self.abf_sources = self.review.metadata.get("abf_sources", [])
+            joins = [s["start_sample"] for s in self.abf_sources[1:]]
             self.channels = [
                 dict(
                     name=name,
+                    joins=joins,
                     time=data["time"],
                     values=data["raw_signal"],
                     units=data.get("units", ""),
@@ -1531,6 +1601,7 @@ class MainWindow(W.QMainWindow):
             )
             self.recording_segment = int(self.review.metadata.get("segment", 0))
             self.path.setText(self.recording_path)
+            self.set_abf_selection(list(dict.fromkeys(s["path"] for s in self.abf_sources)))
             self.segment.setValue(self.recording_segment)
             self.output.setText(str(Path(path).parent))
             for combo, key in [

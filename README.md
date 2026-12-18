@@ -33,6 +33,14 @@ Use **File → Open demo recording** to try the interface with deterministic syn
 6. Choose **Context-aware classifier** or **Waveform classifier**, then **Train and classify**. Validation results appear in the progress panel; logs, models, candidate tables, and diagnostic images are saved in the channel/settings workspace. For later recordings, detect candidates and choose **Reuse a saved classifier** instead.
 7. Review and correct the result, save the review, then export curated spikes. Repeat for other target channels; their tables accumulate in the review.
 
+### Join two-minute ABF files or multiple sweeps
+
+Choose **Join ABFs…** and select one or more files. Check the numeric filename order, drag files to reorder them, click **OK**, then **Load recording**. All sweeps within each file are included in acquisition order. For one specific sweep use **Choose file…** instead.
+
+The joined recording starts at zero and removes gaps. For example, a marker 8 seconds into the second two-minute file appears at 128 seconds. Exported times and sample indices use this same clock. The review and exported settings store the source paths, sweep numbers and offsets in `abf_sources`. The original files stay unchanged. Save a review to keep the combined signals.
+
+Channels must match in name, order, units and sample rate. Filtering restarts at each join and the artifact padding setting masks nearby samples. Clips and context windows can span joins, so combine only consecutive parts of the same experiment. Check the displayed duration, then filter, detect and label clips as usual. Both classifiers pool labels across the joined recording. Use **Add clip at start** to include a file that automatic clip placement skipped.
+
 ### Label clips across experimental conditions
 
 In **Experimental timeline…**, enter a name and onset in recording seconds for each condition, such as Baseline, Temperature ramp, RPCH, and Wash. A phase runs to the following onset or the recording end. **Choose recording markers…** lists events Neo read from the current segment of the recording, including Spike2 TextMark labels in supported SMR files. Filter by marker channel, select the experimental events, and edit their names or times in the table. Use one onset for simultaneous changes. Save the review to keep the timeline with the recording.
